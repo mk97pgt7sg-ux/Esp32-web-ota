@@ -1,8 +1,7 @@
 name: esp32
-on:
-  workflow_dispatch:
+on: [workflow_dispatch]
 jobs:
-  build:
+  b:
     runs-on: ubuntu-latest
     steps:
       - run: echo ok
