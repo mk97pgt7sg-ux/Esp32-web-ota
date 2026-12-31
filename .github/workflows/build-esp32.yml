@@ -1,4 +1,4 @@
-name: esp32
+name: esp32 # v1
 on: [workflow_dispatch]
 jobs:
   b:
