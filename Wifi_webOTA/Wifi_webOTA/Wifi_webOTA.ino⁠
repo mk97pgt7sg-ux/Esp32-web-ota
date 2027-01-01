@@ -1,0 +1,124 @@
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+
+// Wi-Fi / Hotspot credentials (flash/compile se pehle apni values update karein)
+static const char* WIFI_SSID = "iPhone 15";
+static const char* WIFI_PASS = "98539853";
+
+// Web OTA login credentials
+static const char* OTA_USER = "admin";
+static const char* OTA_PASS = "1234";
+
+WebServer server(80);
+
+static const char UPDATE_PAGE[] PROGMEM = R"HTML(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 OTA</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 460px; margin: 40px auto; padding: 16px; }
+    .box { border: 1px solid #ccc; border-radius: 8px; padding: 20px; }
+    button { margin-top: 12px; padding: 10px 16px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>ESP32 Web OTA Update</h2>
+    <form method="POST" action="/update" enctype="multipart/form-data">
+      <input type="file" name="update" accept=".bin" required>
+      <br>
+      <button type="submit">Upload Firmware (.bin)</button>
+    </form>
+  </div>
+</body>
+</html>
+)HTML";
+
+bool isAuthorized() {
+  if (!server.authenticate(OTA_USER, OTA_PASS)) {
+    server.requestAuthentication();
+    return false;
+  }
+  return true;
+}
+
+void handleRoot() {
+  if (!isAuthorized()) return;
+  server.sendHeader("Connection", "close");
+  server.send(200, "text/html", UPDATE_PAGE);
+}
+
+void handleUpdateDone() {
+  if (!isAuthorized()) return;
+  server.sendHeader("Connection", "close");
+  const bool ok = !Update.hasError();
+  server.send(200, "text/plain", ok ? "OK - Rebooting..." : "FAIL - Check serial log");
+  delay(500);
+  if (ok) {
+    ESP.restart();
+  }
+}
+
+void handleUpdateUpload() {
+  if (!isAuthorized()) return;
+  HTTPUpload& upload = server.upload();
+
+  if (upload.status == UPLOAD_FILE_START) {
+    Serial.printf("OTA Start: %s\n", upload.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (Update.end(true)) {
+      Serial.printf("OTA Success: %u bytes\n", upload.totalSize);
+    } else {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    Update.end();
+    Serial.println("OTA Aborted");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(200);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("Connecting to %s", WIFI_SSID);
+
+  unsigned long startAttempt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 20000) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("\nConnected! IP: %s\n", WiFi.localIP().toString().c_str());
+  } else {
+    Serial.println("\nWi-Fi timeout. Retrying in loop...");
+  }
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  static unsigned long lastRetry = 0;
+  if (WiFi.status() != WL_CONNECTED && millis() - lastRetry > 10000) {
+    lastRetry = millis();
+    WiFi.reconnect();
+  }
+}
